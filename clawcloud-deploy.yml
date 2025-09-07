@@ -1,0 +1,277 @@
+# ClawCloud Run 部署配置文件
+# 用于在 ClawCloud Run 平台部署 Bytebot
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bytebot-config
+data:
+  # 数据库配置
+  DATABASE_URL: "postgresql://postgres:postgres@bytebot-postgres:5432/bytebotdb"
+  BYTEBOT_DESKTOP_BASE_URL: "http://bytebot-desktop:9990"
+  BYTEBOT_AGENT_BASE_URL: "http://bytebot-agent:9991"
+  BYTEBOT_DESKTOP_VNC_URL: "http://bytebot-desktop:9990/websockify"
+  NODE_ENV: "production"
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bytebot-postgres
+  labels:
+    app: bytebot-postgres
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: bytebot-postgres
+  template:
+    metadata:
+      labels:
+        app: bytebot-postgres
+    spec:
+      containers:
+      - name: postgres
+        image: postgres:16-alpine
+        ports:
+        - containerPort: 5432
+        env:
+        - name: POSTGRES_PASSWORD
+          value: "postgres"
+        - name: POSTGRES_USER
+          value: "postgres"
+        - name: POSTGRES_DB
+          value: "bytebotdb"
+        volumeMounts:
+        - name: postgres-storage
+          mountPath: /var/lib/postgresql/data
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "500m"
+      volumes:
+      - name: postgres-storage
+        emptyDir: {}
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bytebot-postgres
+spec:
+  selector:
+    app: bytebot-postgres
+  ports:
+  - port: 5432
+    targetPort: 5432
+  type: ClusterIP
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bytebot-desktop
+  labels:
+    app: bytebot-desktop
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: bytebot-desktop
+  template:
+    metadata:
+      labels:
+        app: bytebot-desktop
+    spec:
+      containers:
+      - name: bytebot-desktop
+        image: ghcr.io/bytebot-ai/bytebot-desktop:edge
+        ports:
+        - containerPort: 9990
+        env:
+        - name: DISPLAY
+          value: ":0"
+        securityContext:
+          privileged: true
+        resources:
+          requests:
+            memory: "2Gi"
+            cpu: "1000m"
+          limits:
+            memory: "4Gi"
+            cpu: "2000m"
+        volumeMounts:
+        - name: shm-volume
+          mountPath: /dev/shm
+      volumes:
+      - name: shm-volume
+        emptyDir:
+          medium: Memory
+          sizeLimit: 2Gi
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bytebot-desktop
+spec:
+  selector:
+    app: bytebot-desktop
+  ports:
+  - port: 9990
+    targetPort: 9990
+  type: ClusterIP
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bytebot-agent
+  labels:
+    app: bytebot-agent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: bytebot-agent
+  template:
+    metadata:
+      labels:
+        app: bytebot-agent
+    spec:
+      containers:
+      - name: bytebot-agent
+        image: ghcr.io/bytebot-ai/bytebot-agent:edge
+        ports:
+        - containerPort: 9991
+        envFrom:
+        - configMapRef:
+            name: bytebot-config
+        env:
+        - name: ANTHROPIC_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: bytebot-secrets
+              key: anthropic-api-key
+              optional: true
+        - name: OPENAI_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: bytebot-secrets
+              key: openai-api-key
+              optional: true
+        - name: GEMINI_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: bytebot-secrets
+              key: gemini-api-key
+              optional: true
+        resources:
+          requests:
+            memory: "1Gi"
+            cpu: "500m"
+          limits:
+            memory: "2Gi"
+            cpu: "1000m"
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bytebot-agent
+spec:
+  selector:
+    app: bytebot-agent
+  ports:
+  - port: 9991
+    targetPort: 9991
+  type: ClusterIP
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bytebot-ui
+  labels:
+    app: bytebot-ui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: bytebot-ui
+  template:
+    metadata:
+      labels:
+        app: bytebot-ui
+    spec:
+      containers:
+      - name: bytebot-ui
+        image: ghcr.io/bytebot-ai/bytebot-ui:edge
+        ports:
+        - containerPort: 9992
+        envFrom:
+        - configMapRef:
+            name: bytebot-config
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "500m"
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bytebot-ui
+spec:
+  selector:
+    app: bytebot-ui
+  ports:
+  - port: 9992
+    targetPort: 9992
+  type: ClusterIP
+
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: bytebot-ingress
+  annotations:
+    kubernetes.io/ingress.class: "nginx"
+    nginx.ingress.kubernetes.io/rewrite-target: /
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+spec:
+  tls:
+  - hosts:
+    - bytebot.ap-southeast-1.run.claw.cloud
+    secretName: bytebot-tls
+  rules:
+  - host: bytebot.ap-southeast-1.run.claw.cloud
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: bytebot-ui
+            port:
+              number: 9992
+      - path: /api
+        pathType: Prefix
+        backend:
+          service:
+            name: bytebot-agent
+            port:
+              number: 9991
+      - path: /vnc
+        pathType: Prefix
+        backend:
+          service:
+            name: bytebot-desktop
+            port:
+              number: 9990
